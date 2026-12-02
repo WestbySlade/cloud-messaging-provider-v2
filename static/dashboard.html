@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cloud Messaging Provider — Consumer Message Dashboard</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 20px; background-color: #f8fafc; color: #1e293b; }
+        .container { max-width: 1100px; margin: 0 auto; background: white; padding: 24px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        header { border-bottom: 2px solid #e2e8f0; padding-bottom: 16px; margin-bottom: 24px; }
+        h1 { margin: 0; font-size: 24px; color: #0f172a; }
+        
+        .kpi-container { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 24px; }
+        .kpi-card { background: #f1f5f9; padding: 16px; border-radius: 8px; text-align: center; border: 1px solid #e2e8f0; }
+        .kpi-title { font-size: 13px; font-weight: 600; color: #64748b; text-transform: uppercase; margin-bottom: 8px; }
+        .kpi-value { font-size: 28px; font-weight: 700; color: #0f172a; }
+
+        .toolbar { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; background: #f8fafc; padding: 12px; border-radius: 6px; border: 1px solid #e2e8f0; margin-bottom: 20px; }
+        .toolbar select, .toolbar input[type="text"] { padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; }
+        .toolbar input[type="text"] { flex-grow: 1; }
+        button { padding: 8px 16px; background-color: #2563eb; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: 500; font-size: 14px; }
+        button:hover { background-color: #1d4ed8; }
+        .auto-refresh-label { display: flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
+
+        table { width: 100%; border-collapse: collapse; margin-bottom: 24px; }
+        th, td { padding: 12px; text-align: left; border-bottom: 1px solid #e2e8f0; font-size: 14px; }
+        th { background-color: #f1f5f9; font-weight: 600; color: #475569; }
+
+        tr.row-duplicate { background-color: #fee2e2 !important; border-left: 4px solid #ef4444; }
+        tr.row-original { background-color: #ffffff; }
+
+        .badge { display: inline-block; padding: 4px 8px; border-radius: 12px; font-size: 12px; font-weight: 700; text-transform: uppercase; }
+        .badge-original { background-color: #dcfce7; color: #15803d; border: 1px solid #86efac; }
+        .badge-duplicate { background-color: #fecaca; color: #b91c1c; border: 1px solid #fca5a5; }
+
+        details { margin-top: 24px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 12px; }
+        summary { font-weight: 600; cursor: pointer; font-size: 16px; color: #334155; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Cloud Messaging Provider — Consumer Message Dashboard</h1>
+        </header>
+
+        <div class="kpi-container">
+            <div class="kpi-card">
+                <div class="kpi-title">Total Messages Stored</div>
+                <div class="kpi-value" id="kpiTotal">0</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-title">Unique Originals</div>
+                <div class="kpi-value" id="kpiOriginals">0</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-title">Duplicates Detected</div>
+                <div class="kpi-value" id="kpiDuplicates">0</div>
+            </div>
+        </div>
+
+        <div class="toolbar">
+            <select id="filterSelect" onchange="fetchData()">
+                <option value="all">All Messages</option>
+                <option value="originals">Originals Only</option>
+                <option value="duplicates">Duplicates Only</option>
+            </select>
+
+            <select id="sortBySelect" onchange="fetchData()">
+                <option value="received_at">Received Time</option>
+                <option value="original_timestamp">Original Timestamp</option>
+                <option value="message_id">Message ID</option>
+                <option value="record_id">Record ID</option>
+            </select>
+
+            <select id="orderSelect" onchange="fetchData()">
+                <option value="desc">Newest / Descending (DESC)</option>
+                <option value="asc">Oldest / Ascending (ASC)</option>
+            </select>
+
+            <input type="text" id="searchInput" placeholder="Search UUID or content..." oninput="fetchData()">
+            <button onclick="fetchData()">Refresh</button>
+
+            <label class="auto-refresh-label">
+                <input type="checkbox" id="autoRefresh" onchange="toggleAutoRefresh()"> Auto-Refresh (3s)
+            </label>
+        </div>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>Record #</th>
+                    <th>Message ID (UUID)</th>
+                    <th>Message Content</th>
+                    <th>Status</th>
+                    <th>Original Timestamp</th>
+                    <th>Received At</th>
+                </tr>
+            </thead>
+            <tbody id="messagesTableBody">
+                <tr><td colspan="6" style="text-align: center;">Loading messages...</td></tr>
+            </tbody>
+        </table>
+
+        <details>
+            <summary>Secondary Subscription Audit Log (manhattan-messaging-sub-secondary)</summary>
+            <table style="margin-top: 12px;">
+                <thead>
+                    <tr>
+                        <th>Record #</th>
+                        <th>Message ID (UUID)</th>
+                        <th>Message Content</th>
+                        <th>Original Timestamp</th>
+                        <th>Received At</th>
+                    </tr>
+                </thead>
+                <tbody id="secondaryTableBody">
+                    <tr><td colspan="5" style="text-align: center;">No secondary audit records.</td></tr>
+                </tbody>
+            </table>
+        </details>
+    </div>
+
+    <script>
+        let autoRefreshTimer = null;
+
+        async function fetchData() {
+            const filter = document.getElementById('filterSelect').value;
+            const sort_by = document.getElementById('sortBySelect').value;
+            const order = document.getElementById('orderSelect').value;
+            const search = document.getElementById('searchInput').value;
+
+            const url = `/api/messages?filter=${filter}&sort_by=${sort_by}&order=${order}&search=${encodeURIComponent(search)}`;
+            
+            try {
+                const res = await fetch(url);
+                const data = await res.json();
+
+                document.getElementById('kpiTotal').innerText = data.kpi.total;
+                document.getElementById('kpiOriginals').innerText = data.kpi.originals;
+                document.getElementById('kpiDuplicates').innerText = data.kpi.duplicates;
+
+                const tbody = document.getElementById('messagesTableBody');
+                if (!data.messages || data.messages.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="6" style="text-align: center;">No messages found matching filter criteria.</td></tr>';
+                } else {
+                    tbody.innerHTML = data.messages.map(m => {
+                        const isDup = m.is_duplicate;
+                        const rowClass = isDup ? 'row-duplicate' : 'row-original';
+                        const badge = isDup 
+                            ? '<span class="badge badge-duplicate">DUPLICATE</span>' 
+                            : '<span class="badge badge-original">ORIGINAL</span>';
+                        return `
+                            <tr class="${rowClass}">
+                                <td>${m.record_id}</td>
+                                <td><code>${m.message_id}</code></td>
+                                <td>${m.content}</td>
+                                <td>${badge}</td>
+                                <td>${m.original_timestamp || '-'}</td>
+                                <td>${m.received_at || '-'}</td>
+                            </tr>
+                        `;
+                    }).join('');
+                }
+
+                const secTbody = document.getElementById('secondaryTableBody');
+                if (!data.secondary_messages || data.secondary_messages.length === 0) {
+                    secTbody.innerHTML = '<tr><td colspan="5" style="text-align: center;">No secondary audit records.</td></tr>';
+                } else {
+                    secTbody.innerHTML = data.secondary_messages.map(sm => `
+                        <tr>
+                            <td>${sm.record_id}</td>
+                            <td><code>${sm.message_id}</code></td>
+                            <td>${sm.content}</td>
+                            <td>${sm.original_timestamp || '-'}</td>
+                            <td>${sm.received_at || '-'}</td>
+                        </tr>
+                    `).join('');
+                }
+            } catch (err) {
+                console.error("Failed to load messages:", err);
+            }
+        }
+
+        function toggleAutoRefresh() {
+            const checked = document.getElementById('autoRefresh').checked;
+            if (checked) {
+                autoRefreshTimer = setInterval(fetchData, 3000);
+            } else if (autoRefreshTimer) {
+                clearInterval(autoRefreshTimer);
+                autoRefreshTimer = null;
+            }
+        }
+
+        fetchData();
+    </script>
+</body>
+</html>
