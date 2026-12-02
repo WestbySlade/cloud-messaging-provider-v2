@@ -144,7 +144,24 @@ def publish_message(req: PublishRequest):
     else:
         message_id = str(uuid.uuid4())
 
+    # Check if this message_id was already sent before still publishing it
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT 1 FROM messages WHERE message_id = %s LIMIT 1", (message_id,))
+    already_sent = cur.fetchone() is not None
+    conn.close()
+
+    # Still send it through to Pub/Sub so the subscriber can detect & flag the duplicate
     gcp_id, timestamp = send_to_pubsub(message_id, content)
+
+    if already_sent:
+        return {
+            "status": "duplicate_warning",
+            "error": "Already sent: duplicate message_id detected, still sent through to topic.",
+            "message_id": message_id,
+            "gcp_message_id": gcp_id,
+            "original_timestamp": timestamp,
+        }
 
     return {
         "status": "published",
