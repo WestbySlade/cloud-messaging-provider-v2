@@ -13,7 +13,6 @@ from psycopg2.extras import RealDictCursor
 from google.cloud import pubsub_v1
 
 # ---------- settings ----------
-# DB_PASS has no default on purpose, set it as an environment variable
 GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID", "cloud-messaging-provider-ksu")
 PUBSUB_TOPIC_ID = os.getenv("PUBSUB_TOPIC_ID", "manhattan-messaging-topic")
 INSTANCE_CONNECTION_NAME = os.getenv("INSTANCE_CONNECTION_NAME")
@@ -28,7 +27,6 @@ topic_path = publisher.topic_path(GCP_PROJECT_ID, PUBSUB_TOPIC_ID)
 
 # ---------- database ----------
 def get_db_connection():
-    # on Cloud Run we connect through the Cloud SQL socket, locally we use host/port
     if INSTANCE_CONNECTION_NAME:
         return psycopg2.connect(
             dbname=DB_NAME,
@@ -78,7 +76,6 @@ def init_db():
             )
             """
         )
-        # message_id is NOT unique here because duplicates are saved and flagged
         cur.execute("ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_message_id_key")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_messages_message_id ON messages(message_id)")
         conn.commit()
@@ -131,21 +128,30 @@ def dashboard_page():
 class PublishRequest(BaseModel):
     content: str
     message_id: str | None = None
+    target: str = "both"
 
 
 class PublishBatchRequest(BaseModel):
     count: int = 5
+    target: str = "both"
 
 
-def send_to_pubsub(message_id, content):
-    # build the message, send it to the topic, and wait for Google's id back
+def send_to_pubsub(message_id: str, content: str, target: str = "both"):
+    target_clean = (target or "both").strip().lower()
+    if target_clean not in {"primary", "secondary", "both"}:
+        target_clean = "both"
+
     timestamp = datetime.now(timezone.utc).isoformat()
     payload = {
         "message_id": message_id,
         "content": content,
         "original_timestamp": timestamp,
     }
-    future = publisher.publish(topic_path, json.dumps(payload).encode("utf-8"))
+    future = publisher.publish(
+        topic_path,
+        json.dumps(payload).encode("utf-8"),
+        target=target_clean,
+    )
     return future.result(), timestamp
 
 
@@ -155,7 +161,6 @@ def publish_message(req: PublishRequest):
     if not content:
         raise HTTPException(status_code=400, detail="Content cannot be empty")
 
-    # user can type their own id (used to test duplicates), otherwise make one
     if req.message_id and req.message_id.strip():
         try:
             message_id = str(uuid.UUID(req.message_id.strip(), version=4))
@@ -164,15 +169,13 @@ def publish_message(req: PublishRequest):
     else:
         message_id = str(uuid.uuid4())
 
-    # Check if this message_id was already sent before still publishing it
     conn = get_db_connection()
     cur = conn.cursor()
     cur.execute("SELECT 1 FROM messages WHERE message_id = %s LIMIT 1", (message_id,))
     already_sent = cur.fetchone() is not None
     conn.close()
 
-    # Still send it through to Pub/Sub so the subscriber can detect & flag the duplicate
-    gcp_id, timestamp = send_to_pubsub(message_id, content)
+    gcp_id, timestamp = send_to_pubsub(message_id, content, req.target)
 
     if already_sent:
         return {
@@ -193,11 +196,13 @@ def publish_message(req: PublishRequest):
 
 @app.post("/api/publish-batch", status_code=201)
 def publish_batch(req: PublishBatchRequest):
-    count = max(1, min(req.count, 50))  # keep it between 1 and 50
+    count = max(1, min(req.count, 50))
     sent = []
     for i in range(1, count + 1):
         message_id = str(uuid.uuid4())
-        gcp_id, timestamp = send_to_pubsub(message_id, f"Batch Test Message #{i} of {count}")
+        gcp_id, timestamp = send_to_pubsub(
+            message_id, f"Batch Test Message #{i} of {count}", req.target
+        )
         sent.append(
             {
                 "message_id": message_id,
