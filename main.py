@@ -128,30 +128,20 @@ def dashboard_page():
 class PublishRequest(BaseModel):
     content: str
     message_id: str | None = None
-    target: str = "both"
 
 
 class PublishBatchRequest(BaseModel):
     count: int = 5
-    target: str = "both"
 
 
-def send_to_pubsub(message_id: str, content: str, target: str = "both"):
-    target_clean = (target or "both").strip().lower()
-    if target_clean not in {"primary", "secondary", "both"}:
-        target_clean = "both"
-
+def send_to_pubsub(message_id, content):
     timestamp = datetime.now(timezone.utc).isoformat()
     payload = {
         "message_id": message_id,
         "content": content,
         "original_timestamp": timestamp,
     }
-    future = publisher.publish(
-        topic_path,
-        json.dumps(payload).encode("utf-8"),
-        target=target_clean,
-    )
+    future = publisher.publish(topic_path, json.dumps(payload).encode("utf-8"))
     return future.result(), timestamp
 
 
@@ -175,7 +165,7 @@ def publish_message(req: PublishRequest):
     already_sent = cur.fetchone() is not None
     conn.close()
 
-    gcp_id, timestamp = send_to_pubsub(message_id, content, req.target)
+    gcp_id, timestamp = send_to_pubsub(message_id, content)
 
     if already_sent:
         return {
@@ -200,9 +190,7 @@ def publish_batch(req: PublishBatchRequest):
     sent = []
     for i in range(1, count + 1):
         message_id = str(uuid.uuid4())
-        gcp_id, timestamp = send_to_pubsub(
-            message_id, f"Batch Test Message #{i} of {count}", req.target
-        )
+        gcp_id, timestamp = send_to_pubsub(message_id, f"Batch Test Message #{i} of {count}")
         sent.append(
             {
                 "message_id": message_id,
