@@ -188,7 +188,8 @@ def publish_batch(req: PublishBatchRequest):
     return {"status": "published", "count": count, "messages": sent}
 
 
-# ---------- subscriber side ----------
+#subscriber side
+#holy heck I had to watch so many videos to understand how to do api's and calling them to get information.
 
 def decode_pubsub_message(envelope):
 
@@ -250,14 +251,14 @@ async def pubsub_secondary(request: Request):
 SORT_COLUMNS = ["received_at", "original_timestamp", "message_id", "record_id"]
 
 
-@app.get("/api/messages")
+@app.get("/api/messages") #https://www.youtube.com/watch?v=7AMjmCTumuo
 def get_messages(filter: str = "all", sort_by: str = "received_at",
                  order: str = "desc", search: str = ""):
-    # only allow known column names so the ORDER BY can't be abused
-    if sort_by not in SORT_COLUMNS:
+    # Safety check reccomended to me by friend, also helps with filtering
+    if sort_by not in SORT_COLUMNS: 
         sort_by = "received_at"
-    direction = "ASC" if order.lower() == "asc" else "DESC"
-
+    direction = "ASC" if order.lower() == "asc" else "DESC" 
+    # Establishes variables. 
     conn = get_db_connection()
     cur = conn.cursor(cursor_factory=RealDictCursor)
 
