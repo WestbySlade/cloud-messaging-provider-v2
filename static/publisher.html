@@ -13,7 +13,7 @@
         .nav-link:hover { text-decoration: underline; }
         .form-group { margin-bottom: 20px; }
         label { display: block; font-weight: 600; margin-bottom: 8px; font-size: 14px; }
-        textarea, input[type="text"] { width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; font-size: 14px; }
+        textarea, input[type="text"], select { width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; font-size: 14px; background-color: white; }
         textarea { height: 100px; resize: vertical; }
         .btn-group { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
         button { padding: 8px 16px; border: none; border-radius: 6px; font-weight: 500; cursor: pointer; font-size: 14px; }
@@ -30,108 +30,115 @@
     </style>
 </head>
 <body>
-    <div class="container">
-        <header>
-            <h1>Cloud Messaging Provider — Message Publisher</h1>
-            <a href="/dashboard" target="_blank" class="nav-link">Open Consumer Dashboard ↗</a>
-        </header>
+<div class="container">
+    <header>
+        <h1>Cloud Messaging Provider — Message Publisher</h1>
+        <a href="/dashboard" target="_blank" class="nav-link">Open Consumer Dashboard ↗</a>
+    </header>
 
-        <form id="publishForm" onsubmit="event.preventDefault(); handlePublish();">
-            <div class="form-group">
-                <label for="content">Message Content (Required)</label>
-                <textarea id="content" placeholder="Enter message payload content..." required></textarea>
-                <div class="btn-group">
-                    <button type="button" class="btn-secondary" onclick="setSampleContent('Warehouse Sensor Alert: Temp 42F')">Warehouse Sensor Alert</button>
-                    <button type="button" class="btn-secondary" onclick="setSampleContent('Order Event: Order #10042 Shipped')">Order Event</button>
-                </div>
-            </div>
+    <form id="publishForm" onsubmit="event.preventDefault(); handlePublish();">
+        <div class="form-group">
+            <label for="targetSelect">Target Subscriber</label>
+            <select id="targetSelect">
+                <option value="both" selected>Both Subscriptions (Broadcast)</option>
+                <option value="primary">Primary Only (manhattan-messaging-sub-primary-1)</option>
+                <option value="secondary">Secondary Only (manhattan-messaging-sub-secondary-1)</option>
+            </select>
+        </div>
 
-            <div class="form-group">
-                <label for="messageId">Manual Message UUID (Leave blank to auto-generate)</label>
-                <input type="text" id="messageId" placeholder="e.g. 550e8400-e29b-41d4-a716-446655440000">
-                <div class="btn-group">
-                    <button type="button" class="btn-secondary" onclick="reuseLastUuid()">Reuse Last Sent UUID (Test Duplicate)</button>
-                </div>
-            </div>
-
+        <div class="form-group">
+            <label for="content">Message Content (Required)</label>
+            <textarea id="content" placeholder="Enter message payload content..." required></textarea>
             <div class="btn-group">
-                <button type="submit" class="btn-primary">Publish Message</button>
-                <button type="button" class="btn-batch" onclick="handleBatchPublish()">Send 10 Rapid Messages (Batch Test)</button>
+                <button type="button" class="btn-secondary" onclick="setSampleContent('Warehouse Sensor Alert: Temp 42F')">Warehouse Sensor Alert</button>
+                <button type="button" class="btn-secondary" onclick="setSampleContent('Order Event: Order #10042 Shipped')">Order Event</button>
             </div>
-        </form>
+        </div>
 
-        <div id="statusBox"></div>
-    </div>
+        <div class="form-group">
+            <label for="messageId">Manual Message UUID (Leave blank to auto-generate)</label>
+            <input type="text" id="messageId" placeholder="e.g. 550e8400-e29b-41d4-a716-446655440000">
+            <div class="btn-group">
+                <button type="button" class="btn-secondary" onclick="reuseLastUuid()">Reuse Last Sent UUID (Test Duplicate)</button>
+            </div>
+        </div>
 
-    <script>
-        let lastSentUuid = "";
+        <div class="btn-group">
+            <button type="submit" class="btn-primary">Publish Message</button>
+            <button type="button" class="btn-batch" onclick="handleBatchPublish()">Send 10 Rapid Messages (Batch Test)</button>
+        </div>
+    </form>
 
-        function setSampleContent(text) {
-            document.getElementById('content').value = text;
+    <div id="statusBox"></div>
+</div>
+
+<script>
+    let lastSentUuid = "";
+
+    function setSampleContent(text) {
+        document.getElementById('content').value = text;
+    }
+
+    function reuseLastUuid() {
+        if (lastSentUuid) {
+            document.getElementById('messageId').value = lastSentUuid;
+        } else {
+            alert('No previous UUID sent yet.');
         }
+    }
 
-        function reuseLastUuid() {
-            if (lastSentUuid) {
-                document.getElementById('messageId').value = lastSentUuid;
+    async function handlePublish() {
+        const content = document.getElementById('content').value;
+        const messageId = document.getElementById('messageId').value;
+        const target = document.getElementById('targetSelect').value;
+        const statusBox = document.getElementById('statusBox');
+        statusBox.style.display = 'none';
+
+        try {
+            const res = await fetch('/api/publish', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ content, message_id: messageId || undefined, target })
+            });
+            const data = await res.json();
+            if (res.status === 201) {
+                lastSentUuid = data.message_id;
+                statusBox.className = 'status-success';
+                statusBox.innerHTML = `<strong>Message Published Successfully (HTTP 201)</strong><pre>${JSON.stringify(data, null, 2)}</pre>`;
             } else {
-                alert('No previous UUID sent yet.');
-            }
-        }
-
-        async function handlePublish() {
-            const content = document.getElementById('content').value;
-            const messageId = document.getElementById('messageId').value;
-            const statusBox = document.getElementById('statusBox');
-            statusBox.style.display = 'none';
-
-            try {
-                const res = await fetch('/api/publish', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ content, message_id: messageId || undefined })
-                });
-                const data = await res.json();
-
-                if (res.status === 201) {
-                    lastSentUuid = data.message_id;
-                    statusBox.className = 'status-success';
-                    statusBox.innerHTML = `<strong>Message Published Successfully (HTTP 201)</strong><pre>${JSON.stringify(data, null, 2)}</pre>`;
-                } else {
-                    statusBox.className = 'status-error';
-                    statusBox.innerHTML = `<strong>Error (HTTP ${res.status}):</strong> ${data.detail || 'Publish failed'}`;
-                }
-            } catch (err) {
                 statusBox.className = 'status-error';
-                statusBox.innerHTML = `<strong>Network Error:</strong> ${err.message}`;
+                statusBox.innerHTML = `<strong>Error (HTTP ${res.status}):</strong> ${data.detail || 'Publish failed'}`;
             }
-            statusBox.style.display = 'block';
+        } catch (err) {
+            statusBox.className = 'status-error';
+            statusBox.innerHTML = `<strong>Network Error:</strong> ${err.message}`;
         }
+        statusBox.style.display = 'block';
+    }
 
-        async function handleBatchPublish() {
-            const statusBox = document.getElementById('statusBox');
-            statusBox.style.display = 'none';
+    async function handleBatchPublish() {
+        const target = document.getElementById('targetSelect').value;
+        const statusBox = document.getElementById('statusBox');
+        statusBox.style.display = 'none';
 
-            try {
-                const res = await fetch('/api/publish-batch', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ count: 10 })
-                });
-                const data = await res.json();
-
-                if (res.status === 201) {
-                    statusBox.className = 'status-success';
-                    statusBox.innerHTML = `<strong>Batch Publish Successful (HTTP 201)</strong><pre>${JSON.stringify(data, null, 2)}</pre>`;
-                } else {
-                    statusBox.className = 'status-error';
-                    statusBox.innerHTML = `<strong>Batch Error (HTTP ${res.status}):</strong> ${data.detail || 'Batch publish failed'}`;
-                }
-            } catch (err) {
+        try {
+            const res = await fetch('/api/publish-batch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ count: 10, target })
+            });
+            const data = await res.json();
+            if (res.status === 201) {
+                statusBox.className = 'status-success';
+                statusBox.innerHTML = `<strong>Batch Publish Successful (HTTP 201)</strong><pre>${JSON.stringify(data, null, 2)}</pre>`;
+            } else {
                 statusBox.className = 'status-error';
-                statusBox.innerHTML = `<strong>Network Error:</strong> ${err.message}`;
+                statusBox.innerHTML = `<strong>Batch Error (HTTP ${res.status}):</strong> ${data.detail || 'Batch publish failed'}`;
             }
-            statusBox.style.display = 'block';
+        } catch (err) {
+            statusBox.className = 'status-error';
+            statusBox.innerHTML = `<strong>Network Error:</strong> ${err.message}`;
         }
-    </script>
-</body>
-</html>
+        statusBox.style.display = 'block';
+    }
+</script
