@@ -18,6 +18,7 @@ GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID", "cloud-messaging-provider-ksu")
 PUBSUB_TOPIC_ID = os.getenv("PUBSUB_TOPIC_ID", "manhattan-messaging-topic")
 INSTANCE_CONNECTION_NAME = os.getenv("INSTANCE_CONNECTION_NAME")
 DB_NAME = os.getenv("DB_NAME", "messaging_db")
+SECONDARY_DB_NAME = os.getenv("SECONDARY_DB_NAME", "secondary_messaging_db")
 DB_USER = os.getenv("DB_USER", "postgres")
 DB_PASS = os.getenv("DB_PASS")
 
@@ -26,7 +27,6 @@ topic_path = publisher.topic_path(GCP_PROJECT_ID, PUBSUB_TOPIC_ID)
 
 
 # ---------- database ----------
-
 def get_db_connection():
     # on Cloud Run we connect through the Cloud SQL socket, locally we use host/port
     if INSTANCE_CONNECTION_NAME:
@@ -45,12 +45,29 @@ def get_db_connection():
     )
 
 
+def get_secondary_db_connection():
+    if INSTANCE_CONNECTION_NAME:
+        return psycopg2.connect(
+            dbname=SECONDARY_DB_NAME,
+            user=DB_USER,
+            password=DB_PASS,
+            host=f"/cloudsql/{INSTANCE_CONNECTION_NAME}",
+        )
+    return psycopg2.connect(
+        dbname=SECONDARY_DB_NAME,
+        user=DB_USER,
+        password=DB_PASS,
+        host=os.getenv("DB_HOST", "localhost"),
+        port=os.getenv("DB_PORT", "5432"),
+    )
+
+
 def init_db():
     try:
         conn = get_db_connection()
         cur = conn.cursor()
-
-        cur.execute("""
+        cur.execute(
+            """
             CREATE TABLE IF NOT EXISTS messages (
                 record_id SERIAL PRIMARY KEY,
                 message_id VARCHAR(255) NOT NULL,
@@ -59,31 +76,35 @@ def init_db():
                 original_timestamp TIMESTAMPTZ,
                 received_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
             )
-        """)
-
+            """
+        )
         # message_id is NOT unique here because duplicates are saved and flagged
         cur.execute("ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_message_id_key")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_messages_message_id ON messages(message_id)")
+        conn.commit()
+        conn.close()
 
-        cur.execute("""
+        sec_conn = get_secondary_db_connection()
+        sec_cur = sec_conn.cursor()
+        sec_cur.execute(
+            """
             CREATE TABLE IF NOT EXISTS secondary_messages (
                 record_id SERIAL PRIMARY KEY,
-                message_id VARCHAR(255),
-                content TEXT,
+                message_id VARCHAR(255) NOT NULL,
+                content TEXT NOT NULL,
                 original_timestamp TIMESTAMPTZ,
                 received_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
             )
-        """)
-
-        conn.commit()
-        conn.close()
+            """
+        )
+        sec_conn.commit()
+        sec_conn.close()
         print("Tables are ready")
     except Exception as e:
         print("Could not set up the database:", e)
 
 
 # ---------- app setup ----------
-
 app = FastAPI(title="Cloud Messaging Provider")
 init_db()
 
@@ -107,7 +128,6 @@ def dashboard_page():
 
 
 # ---------- publisher side ----------
-
 class PublishRequest(BaseModel):
     content: str
     message_id: str | None = None
@@ -175,24 +195,21 @@ def publish_message(req: PublishRequest):
 def publish_batch(req: PublishBatchRequest):
     count = max(1, min(req.count, 50))  # keep it between 1 and 50
     sent = []
-
     for i in range(1, count + 1):
         message_id = str(uuid.uuid4())
         gcp_id, timestamp = send_to_pubsub(message_id, f"Batch Test Message #{i} of {count}")
-        sent.append({
-            "message_id": message_id,
-            "gcp_message_id": gcp_id,
-            "original_timestamp": timestamp,
-        })
-
+        sent.append(
+            {
+                "message_id": message_id,
+                "gcp_message_id": gcp_id,
+                "original_timestamp": timestamp,
+            }
+        )
     return {"status": "published", "count": count, "messages": sent}
 
 
-#subscriber side
-#holy heck I had to watch so many videos to understand how to do api's and calling them to get information.
-
+# ---------- subscriber side ----------
 def decode_pubsub_message(envelope):
-
     data = base64.b64decode(envelope["message"]["data"]).decode("utf-8")
     return json.loads(data)
 
@@ -210,10 +227,8 @@ async def pubsub_primary(request: Request):
 
     conn = get_db_connection()
     cur = conn.cursor()
-
     cur.execute("SELECT 1 FROM messages WHERE message_id = %s LIMIT 1", (message_id,))
     already_seen = cur.fetchone() is not None
-
     cur.execute(
         "INSERT INTO messages (message_id, content, is_duplicate, original_timestamp) "
         "VALUES (%s, %s, %s, %s)",
@@ -221,8 +236,6 @@ async def pubsub_primary(request: Request):
     )
     conn.commit()
     conn.close()
-
-
     return Response(status_code=204)
 
 
@@ -233,8 +246,7 @@ async def pubsub_secondary(request: Request):
         return Response(status_code=400, content="Bad Pub/Sub message")
 
     msg = decode_pubsub_message(envelope)
-
-    conn = get_db_connection()
+    conn = get_secondary_db_connection()
     cur = conn.cursor()
     cur.execute(
         "INSERT INTO secondary_messages (message_id, content, original_timestamp) "
@@ -246,50 +258,54 @@ async def pubsub_secondary(request: Request):
     return Response(status_code=204)
 
 
-#viewing/sorting/filtering
-
+# ---------- viewing/sorting/filtering ----------
 SORT_COLUMNS = ["received_at", "original_timestamp", "message_id", "record_id"]
 
 
-@app.get("/api/messages") #https://www.youtube.com/watch?v=7AMjmCTumuo
-def get_messages(filter: str = "all", sort_by: str = "received_at",
-                 order: str = "desc", search: str = ""):
-    # Safety check reccomended to me by friend, also helps with filtering
-    if sort_by not in SORT_COLUMNS: 
+@app.get("/api/messages")
+def get_messages(
+    filter: str = "all",
+    sort_by: str = "received_at",
+    order: str = "desc",
+    search: str = "",
+):
+    if sort_by not in SORT_COLUMNS:
         sort_by = "received_at"
-    direction = "ASC" if order.lower() == "asc" else "DESC" 
-    # Establishes variables. 
+    direction = "ASC" if order.lower() == "asc" else "DESC"
+
     conn = get_db_connection()
     cur = conn.cursor(cursor_factory=RealDictCursor)
-
     cur.execute("SELECT COUNT(*) AS n FROM messages")
     total = cur.fetchone()["n"]
     cur.execute("SELECT COUNT(*) AS n FROM messages WHERE is_duplicate = TRUE")
     duplicates = cur.fetchone()["n"]
 
-    sql = ("SELECT record_id, message_id, content, is_duplicate, original_timestamp, received_at "
-           "FROM messages WHERE 1=1")
+    sql = (
+        "SELECT record_id, message_id, content, is_duplicate, original_timestamp, received_at "
+        "FROM messages WHERE 1=1"
+    )
     params = []
-
     if filter == "originals":
         sql += " AND is_duplicate = FALSE"
     elif filter == "duplicates":
         sql += " AND is_duplicate = TRUE"
-
     if search:
         sql += " AND (message_id ILIKE %s OR content ILIKE %s)"
         params += [f"%{search}%", f"%{search}%"]
-
     sql += f" ORDER BY {sort_by} {direction}"
+
     cur.execute(sql, params)
     messages = cur.fetchall()
+    conn.close()
 
-    cur.execute(
+    sec_conn = get_secondary_db_connection()
+    sec_cur = sec_conn.cursor(cursor_factory=RealDictCursor)
+    sec_cur.execute(
         "SELECT record_id, message_id, content, original_timestamp, received_at "
         "FROM secondary_messages ORDER BY received_at DESC LIMIT 50"
     )
-    secondary = cur.fetchall()
-    conn.close()
+    secondary = sec_cur.fetchall()
+    sec_conn.close()
 
     return {
         "kpi": {"total": total, "originals": total - duplicates, "duplicates": duplicates},
