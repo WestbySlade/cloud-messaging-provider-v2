@@ -17,7 +17,6 @@ GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID", "cloud-messaging-provider-ksu")
 PUBSUB_TOPIC_ID = os.getenv("PUBSUB_TOPIC_ID", "manhattan-messaging-topic")
 INSTANCE_CONNECTION_NAME = os.getenv("INSTANCE_CONNECTION_NAME")
 DB_NAME = os.getenv("DB_NAME", "messaging_db")
-SECONDARY_DB_NAME = os.getenv("SECONDARY_DB_NAME", "secondary_messaging_db")
 DB_USER = os.getenv("DB_USER", "postgres")
 DB_PASS = os.getenv("DB_PASS")
 
@@ -36,23 +35,6 @@ def get_db_connection():
         )
     return psycopg2.connect(
         dbname=DB_NAME,
-        user=DB_USER,
-        password=DB_PASS,
-        host=os.getenv("DB_HOST", "localhost"),
-        port=os.getenv("DB_PORT", "5432"),
-    )
-
-
-def get_secondary_db_connection():
-    if INSTANCE_CONNECTION_NAME:
-        return psycopg2.connect(
-            dbname=SECONDARY_DB_NAME,
-            user=DB_USER,
-            password=DB_PASS,
-            host=f"/cloudsql/{INSTANCE_CONNECTION_NAME}",
-        )
-    return psycopg2.connect(
-        dbname=SECONDARY_DB_NAME,
         user=DB_USER,
         password=DB_PASS,
         host=os.getenv("DB_HOST", "localhost"),
@@ -80,23 +62,7 @@ def init_db():
         cur.execute("CREATE INDEX IF NOT EXISTS idx_messages_message_id ON messages(message_id)")
         conn.commit()
         conn.close()
-
-        sec_conn = get_secondary_db_connection()
-        sec_cur = sec_conn.cursor()
-        sec_cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS secondary_messages (
-                record_id SERIAL PRIMARY KEY,
-                message_id VARCHAR(255) NOT NULL,
-                content TEXT NOT NULL,
-                original_timestamp TIMESTAMPTZ,
-                received_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-            )
-            """
-        )
-        sec_conn.commit()
-        sec_conn.close()
-        print("Tables are ready")
+        print("Table is ready")
     except Exception as e:
         print("Could not set up the database:", e)
 
@@ -232,25 +198,6 @@ async def pubsub_primary(request: Request):
     return Response(status_code=204)
 
 
-@app.post("/api/pubsub/secondary")
-async def pubsub_secondary(request: Request):
-    envelope = await request.json()
-    if "message" not in envelope or "data" not in envelope["message"]:
-        return Response(status_code=400, content="Bad Pub/Sub message")
-
-    msg = decode_pubsub_message(envelope)
-    conn = get_secondary_db_connection()
-    cur = conn.cursor()
-    cur.execute(
-        "INSERT INTO secondary_messages (message_id, content, original_timestamp) "
-        "VALUES (%s, %s, %s)",
-        (str(msg.get("message_id", "")).strip(), msg.get("content"), msg.get("original_timestamp")),
-    )
-    conn.commit()
-    conn.close()
-    return Response(status_code=204)
-
-
 # ---------- viewing/sorting/filtering ----------
 SORT_COLUMNS = ["received_at", "original_timestamp", "message_id", "record_id"]
 
@@ -291,17 +238,7 @@ def get_messages(
     messages = cur.fetchall()
     conn.close()
 
-    sec_conn = get_secondary_db_connection()
-    sec_cur = sec_conn.cursor(cursor_factory=RealDictCursor)
-    sec_cur.execute(
-        "SELECT record_id, message_id, content, original_timestamp, received_at "
-        "FROM secondary_messages ORDER BY received_at DESC LIMIT 50"
-    )
-    secondary = sec_cur.fetchall()
-    sec_conn.close()
-
     return {
         "kpi": {"total": total, "originals": total - duplicates, "duplicates": duplicates},
         "messages": messages,
-        "secondary_messages": secondary,
     }
